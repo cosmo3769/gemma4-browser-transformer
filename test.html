@@ -1,0 +1,625 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+<title>Gemma 4 · WebGPU</title>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Space+Mono:ital,wght@0,400;0,700;1,400&family=Syne:wght@400;600;800&display=swap');
+
+  :root {
+    --bg:       #0a0a0f;
+    --surface:  #111118;
+    --border:   #1e1e2e;
+    --accent:   #7c6af7;
+    --accent2:  #e05cad;
+    --green:    #3dffa0;
+    --text:     #e8e6f0;
+    --muted:    #5a5870;
+    --mono:     'Space Mono', monospace;
+    --sans:     'Syne', sans-serif;
+  }
+
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--mono);
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    overflow-x: hidden;
+  }
+
+  /* noise overlay */
+  body::before {
+    content: '';
+    position: fixed; inset: 0;
+    background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 256 256' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='noise'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23noise)' opacity='0.04'/%3E%3C/svg%3E");
+    pointer-events: none; z-index: 0;
+  }
+
+  header {
+    padding: 2rem 2.5rem 1.5rem;
+    border-bottom: 1px solid var(--border);
+    display: flex; align-items: baseline; gap: 1rem;
+    position: relative; z-index: 1;
+  }
+
+  header h1 {
+    font-family: var(--sans);
+    font-size: 1.4rem;
+    font-weight: 800;
+    letter-spacing: -0.02em;
+    background: linear-gradient(135deg, var(--accent), var(--accent2));
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+  }
+
+  header .badge {
+    font-size: 0.65rem;
+    padding: 2px 8px;
+    border: 1px solid var(--accent);
+    color: var(--accent);
+    border-radius: 2px;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+  }
+
+  .main {
+    flex: 1;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    grid-template-rows: auto 1fr;
+    gap: 0;
+    position: relative; z-index: 1;
+  }
+
+  /* ── Inputs panel ── */
+  .inputs-panel {
+    grid-column: 1;
+    grid-row: 1 / 3;
+    border-right: 1px solid var(--border);
+    padding: 2rem 2.5rem;
+    display: flex;
+    flex-direction: column;
+    gap: 1.8rem;
+  }
+
+  .field-label {
+    font-size: 0.6rem;
+    letter-spacing: 0.15em;
+    text-transform: uppercase;
+    color: var(--muted);
+    margin-bottom: 0.5rem;
+  }
+
+  .url-input {
+    width: 100%;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    color: var(--text);
+    font-family: var(--mono);
+    font-size: 0.78rem;
+    padding: 0.6rem 0.8rem;
+    border-radius: 3px;
+    outline: none;
+    transition: border-color 0.2s;
+  }
+  .url-input:focus { border-color: var(--accent); }
+
+  .prompt-input {
+    width: 100%;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    color: var(--text);
+    font-family: var(--mono);
+    font-size: 0.78rem;
+    padding: 0.6rem 0.8rem;
+    border-radius: 3px;
+    outline: none;
+    resize: vertical;
+    min-height: 80px;
+    transition: border-color 0.2s;
+  }
+  .prompt-input:focus { border-color: var(--accent); }
+
+  /* image preview */
+  .img-preview {
+    width: 100%;
+    aspect-ratio: 16/9;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 3px;
+    object-fit: cover;
+    display: none;
+  }
+  .img-preview.visible { display: block; }
+
+  /* file upload */
+  .upload-zone {
+    border: 1px dashed var(--border);
+    border-radius: 3px;
+    padding: 1.2rem;
+    text-align: center;
+    font-size: 0.72rem;
+    color: var(--muted);
+    cursor: pointer;
+    transition: border-color 0.2s, color 0.2s;
+    position: relative;
+  }
+  .upload-zone:hover { border-color: var(--accent2); color: var(--accent2); }
+  .upload-zone input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
+
+  .run-btn {
+    margin-top: auto;
+    background: linear-gradient(135deg, var(--accent), var(--accent2));
+    border: none;
+    color: #fff;
+    font-family: var(--sans);
+    font-size: 0.85rem;
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    padding: 0.8rem 1.5rem;
+    border-radius: 3px;
+    cursor: pointer;
+    transition: opacity 0.2s, transform 0.1s;
+  }
+  .run-btn:hover:not(:disabled) { opacity: 0.9; transform: translateY(-1px); }
+  .run-btn:disabled { opacity: 0.4; cursor: not-allowed; transform: none; }
+
+  /* ── Status panel ── */
+  .status-panel {
+    grid-column: 2;
+    grid-row: 1;
+    border-bottom: 1px solid var(--border);
+    padding: 1.5rem 2rem;
+    display: flex;
+    flex-direction: column;
+    gap: 1rem;
+  }
+
+  .steps {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+  }
+
+  .step {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    font-size: 0.72rem;
+    color: var(--muted);
+    transition: color 0.3s;
+  }
+  .step.active { color: var(--text); }
+  .step.done   { color: var(--green); }
+
+  .step-dot {
+    width: 6px; height: 6px;
+    border-radius: 50%;
+    background: var(--border);
+    flex-shrink: 0;
+    transition: background 0.3s;
+  }
+  .step.active .step-dot { background: var(--accent); animation: pulse 1s infinite; }
+  .step.done   .step-dot { background: var(--green); animation: none; }
+
+  @keyframes pulse {
+    0%, 100% { opacity: 1; }
+    50%       { opacity: 0.3; }
+  }
+
+  .progress-wrap {
+    display: none;
+    flex-direction: column;
+    gap: 0.4rem;
+  }
+  .progress-wrap.visible { display: flex; }
+
+  .progress-label {
+    font-size: 0.62rem;
+    color: var(--muted);
+    display: flex;
+    justify-content: space-between;
+  }
+
+  .progress-track {
+    height: 3px;
+    background: var(--border);
+    border-radius: 2px;
+    overflow: hidden;
+  }
+
+  .progress-fill {
+    height: 100%;
+    background: linear-gradient(90deg, var(--accent), var(--accent2));
+    border-radius: 2px;
+    width: 0%;
+    transition: width 0.3s ease;
+  }
+
+  .elapsed {
+    font-size: 0.6rem;
+    color: var(--muted);
+    text-align: right;
+  }
+
+  /* ── Output panel ── */
+  .output-panel {
+    grid-column: 2;
+    grid-row: 2;
+    padding: 1.5rem 2rem;
+    overflow-y: auto;
+    max-height: 60vh;
+  }
+
+  .output-label {
+    font-size: 0.6rem;
+    letter-spacing: 0.15em;
+    text-transform: uppercase;
+    color: var(--muted);
+    margin-bottom: 1rem;
+  }
+
+  #output-text {
+    font-size: 0.8rem;
+    line-height: 1.8;
+    color: var(--text);
+    white-space: pre-wrap;
+    min-height: 4rem;
+  }
+
+  #output-text .cursor {
+    display: inline-block;
+    width: 8px; height: 1em;
+    background: var(--accent);
+    vertical-align: text-bottom;
+    animation: blink 0.8s step-end infinite;
+  }
+  @keyframes blink { 50% { opacity: 0; } }
+
+  .error-msg {
+    color: #ff6b6b;
+    font-size: 0.75rem;
+    padding: 0.8rem;
+    background: rgba(255,107,107,0.08);
+    border: 1px solid rgba(255,107,107,0.2);
+    border-radius: 3px;
+    display: none;
+  }
+  .error-msg.visible { display: block; }
+
+  /* responsive */
+  @media (max-width: 768px) {
+    .main { grid-template-columns: 1fr; }
+    .inputs-panel { grid-column: 1; grid-row: 1; border-right: none; border-bottom: 1px solid var(--border); }
+    .status-panel { grid-column: 1; grid-row: 2; }
+    .output-panel { grid-column: 1; grid-row: 3; }
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>Gemma 4 · E2B</h1>
+  <span class="badge">WebGPU</span>
+</header>
+
+<div class="main">
+
+  <!-- LEFT: Inputs -->
+  <div class="inputs-panel">
+
+    <div>
+      <div class="field-label">Image URL</div>
+      <input id="image-url" class="url-input" type="text"
+        value="https://huggingface.co/datasets/Xenova/transformers.js-docs/resolve/main/artemis.jpeg"
+        placeholder="https://..."/>
+      <img id="img-preview" class="img-preview" alt="preview"/>
+    </div>
+
+    <div>
+      <div class="field-label">— or upload image —</div>
+      <div class="upload-zone">
+        drop / click to upload
+        <input id="img-file" type="file" accept="image/*"/>
+      </div>
+    </div>
+
+    <div>
+      <div class="field-label">Audio URL</div>
+      <input id="audio-url" class="url-input" type="text"
+        value="https://huggingface.co/datasets/Xenova/transformers.js-docs/resolve/main/jfk.wav"
+        placeholder="https://..."/>
+    </div>
+
+    <div>
+      <div class="field-label">— or upload audio —</div>
+      <div class="upload-zone">
+        drop / click to upload .wav
+        <input id="audio-file" type="file" accept="audio/wav,audio/*"/>
+      </div>
+    </div>
+
+    <div>
+      <div class="field-label">Prompt</div>
+      <textarea id="prompt-input" class="prompt-input">Describe this image in detail and transcribe this audio verbatim.</textarea>
+    </div>
+
+    <div id="error-msg" class="error-msg"></div>
+
+    <button id="run-btn" class="run-btn">Load Model</button>
+  </div>
+
+  <!-- RIGHT TOP: Status -->
+  <div class="status-panel">
+    <div class="steps">
+      <div class="step" id="step-1"><div class="step-dot"></div><span>Load processor</span></div>
+      <div class="step" id="step-2"><div class="step-dot"></div><span>Load model (WebGPU · q4f16)</span></div>
+      <div class="step" id="step-3"><div class="step-dot"></div><span>Build prompt</span></div>
+      <div class="step" id="step-4"><div class="step-dot"></div><span>Process image + audio</span></div>
+      <div class="step" id="step-5"><div class="step-dot"></div><span>Generate</span></div>
+    </div>
+
+    <div class="progress-wrap" id="progress-wrap">
+      <div class="progress-label">
+        <span id="progress-label-text">Downloading model…</span>
+        <span id="progress-pct">0%</span>
+      </div>
+      <div class="progress-track"><div class="progress-fill" id="progress-fill"></div></div>
+    </div>
+
+    <div class="elapsed" id="elapsed-text"></div>
+  </div>
+
+  <!-- RIGHT BOTTOM: Output -->
+  <div class="output-panel">
+    <div class="output-label">Output</div>
+    <div id="output-text"><span style="color:var(--muted)">Output will appear here…</span></div>
+  </div>
+
+</div>
+
+<script type="module">
+import {
+  AutoProcessor,
+  Gemma4ForConditionalGeneration,
+  TextStreamer,
+  load_image,
+} from "https://cdn.jsdelivr.net/npm/@huggingface/transformers@4/dist/transformers.min.js";
+
+const MODEL_ID = "onnx-community/gemma-4-E2B-it-ONNX";
+
+// ── WebGPU check ──
+if (!navigator.gpu) {
+  document.getElementById("error-msg").textContent = "WebGPU is not supported in this browser. Please use Chrome 113+ or Edge 113+.";
+  document.getElementById("error-msg").classList.add("visible");
+  document.getElementById("run-btn").disabled = true;
+  document.getElementById("run-btn").textContent = "WebGPU not available";
+}
+
+// ── UI refs ──
+const runBtn       = document.getElementById("run-btn");
+const outputEl     = document.getElementById("output-text");
+const errorEl      = document.getElementById("error-msg");
+const progressWrap = document.getElementById("progress-wrap");
+const progressFill = document.getElementById("progress-fill");
+const progressPct  = document.getElementById("progress-pct");
+const progressLbl  = document.getElementById("progress-label-text");
+const elapsedEl    = document.getElementById("elapsed-text");
+const imgPreview   = document.getElementById("img-preview");
+const imgUrlInput  = document.getElementById("image-url");
+
+// ── Step helpers ──
+function setStep(n, state) { // state: 'active' | 'done' | ''
+  const el = document.getElementById(`step-${n}`);
+  el.className = "step" + (state ? ` ${state}` : "");
+}
+function setProgress(pct, label) {
+  progressWrap.classList.add("visible");
+  progressFill.style.width = `${pct}%`;
+  progressPct.textContent = `${Math.round(pct)}%`;
+  if (label) progressLbl.textContent = label;
+}
+function showError(msg) {
+  errorEl.textContent = msg;
+  errorEl.classList.add("visible");
+}
+function clearError() { errorEl.classList.remove("visible"); }
+
+// ── Image preview from URL ──
+imgUrlInput.addEventListener("input", () => {
+  const url = imgUrlInput.value.trim();
+  if (url) { imgPreview.src = url; imgPreview.classList.add("visible"); }
+  else imgPreview.classList.remove("visible");
+});
+// show default on load
+imgPreview.src = imgUrlInput.value;
+imgPreview.classList.add("visible");
+
+// ── File upload handling ──
+let uploadedImageData = null; // base64 data URL
+let uploadedAudioBuffer = null; // Float32Array
+
+document.getElementById("img-file").addEventListener("change", (e) => {
+  const file = e.target.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = (ev) => {
+    uploadedImageData = ev.target.result;
+    imgPreview.src = uploadedImageData;
+    imgPreview.classList.add("visible");
+    imgUrlInput.value = "";
+  };
+  reader.readAsDataURL(file);
+});
+
+document.getElementById("audio-file").addEventListener("change", async (e) => {
+  const file = e.target.files[0];
+  if (!file) return;
+  const arrayBuffer = await file.arrayBuffer();
+  const audioCtx = new AudioContext({ sampleRate: 16000 });
+  const decoded = await audioCtx.decodeAudioData(arrayBuffer);
+  uploadedAudioBuffer = decoded.getChannelData(0);
+  document.getElementById("audio-url").value = "";
+});
+
+// ── Load audio via AudioContext (browser-native) ──
+async function loadAudioBrowser(url) {
+  const res = await fetch(url);
+  const arrayBuffer = await res.arrayBuffer();
+  const audioCtx = new AudioContext({ sampleRate: 16000 });
+  const decoded = await audioCtx.decodeAudioData(arrayBuffer);
+  return decoded.getChannelData(0); // Float32Array @ 16kHz
+}
+
+// ── State ──
+let processor, model;
+let modelLoaded = false;
+
+async function loadModel() {
+  clearError();
+  runBtn.disabled = true;
+  runBtn.textContent = "Loading…";
+
+  try {
+    // Step 1: processor
+    setStep(1, "active");
+    processor = await AutoProcessor.from_pretrained(MODEL_ID);
+    setStep(1, "done");
+
+    // Step 2: model with progress bar
+    setStep(2, "active");
+    setProgress(0, "Downloading model…");
+    const t2 = Date.now();
+
+    // Tick elapsed every second while loading
+    const ticker = setInterval(() => {
+      elapsedEl.textContent = `${((Date.now() - t2) / 1000).toFixed(1)}s elapsed`;
+    }, 500);
+
+    model = await Gemma4ForConditionalGeneration.from_pretrained(MODEL_ID, {
+      dtype: "q4f16",
+      device: "webgpu",
+      progress_callback: (info) => {
+        if (info.status === "progress_total") {
+          setProgress(info.progress, `Downloading… ${Math.round(info.loaded / 1024 / 1024)}MB / ${Math.round(info.total / 1024 / 1024)}MB`);
+        }
+      },
+    });
+
+    clearInterval(ticker);
+    setStep(2, "done");
+    setProgress(100, "Model ready ✓");
+    elapsedEl.textContent = `Model loaded in ${((Date.now() - t2) / 1000).toFixed(1)}s`;
+    modelLoaded = true;
+
+    runBtn.textContent = "Run Inference";
+    runBtn.disabled = false;
+
+  } catch (err) {
+    showError(`Load error: ${err.message}`);
+    console.error(err);
+    runBtn.textContent = "Load Model";
+    runBtn.disabled = false;
+  }
+}
+
+// ── Run inference ──
+runBtn.addEventListener("click", async () => {
+  if (!modelLoaded) { loadModel(); return; }
+
+  clearError();
+  runBtn.disabled = true;
+  runBtn.textContent = "Running…";
+  outputEl.innerHTML = '<span class="cursor"></span>';
+
+  try {
+    // Step 3
+    setStep(3, "active");
+    const prompt_text = document.getElementById("prompt-input").value.trim();
+    const messages = [{
+      role: "user",
+      content: [
+        { type: "image" },
+        { type: "audio" },
+        { type: "text", text: prompt_text },
+      ],
+    }];
+    const prompt = processor.apply_chat_template(messages, {
+      enable_thinking: false,
+      add_generation_prompt: true,
+    });
+    setStep(3, "done");
+
+    // Step 4
+    setStep(4, "active");
+    const t4 = Date.now();
+
+    // Image
+    let image;
+    if (uploadedImageData) {
+      image = await load_image(uploadedImageData);
+    } else {
+      const imageUrl = imgUrlInput.value.trim();
+      image = await load_image(imageUrl);
+    }
+
+    // Audio
+    let audio;
+    if (uploadedAudioBuffer) {
+      audio = uploadedAudioBuffer;
+    } else {
+      const audioUrl = document.getElementById("audio-url").value.trim();
+      audio = await loadAudioBrowser(audioUrl);
+    }
+
+    const inputs = await processor(prompt, image, audio, { add_special_tokens: false });
+    setStep(4, "done");
+    elapsedEl.textContent = `Inputs ready in ${((Date.now() - t4) / 1000).toFixed(1)}s`;
+
+    // Step 5
+    setStep(5, "active");
+    const t5 = Date.now();
+    let outputText = "";
+    let tokenCount = 0;
+
+    outputEl.innerHTML = '<span class="cursor"></span>';
+
+    const outputs = await model.generate({
+      ...inputs,
+      max_new_tokens: 512,
+      do_sample: false,
+      streamer: new TextStreamer(processor.tokenizer, {
+        skip_prompt: true,
+        skip_special_tokens: true,
+        callback_function: (text) => {
+          tokenCount++;
+          outputText += text;
+          outputEl.innerHTML = outputText + '<span class="cursor"></span>';
+          outputEl.scrollIntoView({ behavior: "smooth", block: "end" });
+        },
+      }),
+    });
+
+    setStep(5, "done");
+    outputEl.innerHTML = outputText; // remove cursor
+    elapsedEl.textContent = `${tokenCount} tokens · ${((Date.now() - t5) / 1000).toFixed(1)}s`;
+
+  } catch (err) {
+    showError(`Inference error: ${err.message}`);
+    console.error(err);
+    outputEl.innerHTML = '';
+  }
+
+  runBtn.disabled = false;
+  runBtn.textContent = "Run Inference";
+});
+
+// Model loads on button click
+</script>
+</body>
+</html>
